@@ -1,0 +1,5 @@
+module CNative [system] {
+    header "system.h"
+    link "sqlite3"
+    export *
+}

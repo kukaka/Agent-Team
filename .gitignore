@@ -1,0 +1,38 @@
+# 构建与发布产物（macOS/build.sh 生成）
+/Agent Team.app/
+/dist/
+/macOS/.build.*/
+
+# SwiftPM 与 Xcode 本机缓存、用户状态
+/.build/
+/.swiftpm/
+xcuserdata/
+*.xcuserstate
+/DerivedData/
+
+# macOS 系统杂项
+.DS_Store
+._*
+.AppleDouble/
+.Spotlight-V100/
+.Trashes/
+
+# 启动器写入的本机 MCP 配置（含本机绝对路径）
+/.codex/config.toml
+/.mcp.json
+/opencode.json
+/opencode.jsonc
+
+# 上述配置的备份（示例文件仍可提交）
+/.codex/config.toml.bak
+/.mcp.json.bak
+/opencode.json.bak
+/opencode.jsonc.bak
+
+# 本地机密与环境文件
+.env
+.env.*
+!.env.example
+!.env.sample
+*.p12
+*.mobileprovision

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Static checks work with the standalone Apple Command Line Tools.
+set -eu
+cd "$(dirname "$0")/.."
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+check_swift() {
+    swiftc -warnings-as-errors -typecheck -module-cache-path "$work/cache" -I Sources/CNative "$@"
+}
+swiftc -frontend -parse Package.swift
+swiftc -warnings-as-errors -module-cache-path "$work/cache" -I Sources/CNative \
+    -emit-module -module-name ConnectorCore -emit-module-path "$work/ConnectorCore.swiftmodule" \
+    Sources/ConnectorCore/*.swift Sources/ConnectorCore/Agents/*.swift
+check_swift -D SWIFT_PACKAGE -I "$work" Sources/Connector/main.swift
+check_swift Sources/ConnectorCore/*.swift Sources/ConnectorCore/Agents/*.swift Sources/Connector/main.swift
+check_swift Sources/ConnectorCore/*.swift Sources/ConnectorCore/Agents/*.swift Tests/Connector*.swift
+for script in scripts/*.sh macOS/*.sh; do sh -n "$script"; done
+if [ "$(uname -s)" = Darwin ]; then
+    plutil -lint macOS/Info.plist
+    check_swift Sources/AgentTeamApp/*.swift
+    check_swift Sources/AgentTeamApp/LauncherCore.swift Tests/LauncherTests.swift
+    check_swift macOS/Icon.swift
+fi
+echo "Static checks passed"

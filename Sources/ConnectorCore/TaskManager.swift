@@ -1,0 +1,218 @@
+import Foundation
+import CNative
+
+func newID() -> String { UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased() }
+
+struct Outcome {
+    var state = "running"
+    var message = ""
+    var session: String?
+    var expiry: Int?
+    var warning: String?
+
+    var resumable: Bool {
+        state == "completed" && session != nil && (expiry ?? Int.max) > Int(Date().timeIntervalSince1970)
+    }
+}
+
+final class Job {
+    let id: String
+    let target: Worker
+    let label: String
+    let parent: String?
+    let restored: Bool
+    private let condition = NSCondition()
+    private var result: Outcome
+    private var cancelled = false
+
+    init(target: Worker, label: String, parent: String?) {
+        id = newID()
+        self.target = target
+        self.label = label
+        self.parent = parent
+        restored = false
+        result = Outcome()
+    }
+
+    init(_ saved: Mapping) {
+        id = saved.id
+        target = saved.target
+        label = saved.label
+        parent = saved.parent
+        restored = true
+        result = Outcome(state: "completed", session: saved.session, expiry: saved.expires)
+    }
+
+    func stop() {
+        condition.lock()
+        cancelled = true
+        condition.unlock()
+    }
+
+    func stopped() -> Bool {
+        condition.lock()
+        defer { condition.unlock() }
+        return cancelled
+    }
+
+    func finish(_ outcome: Outcome) {
+        condition.lock()
+        result = outcome
+        condition.broadcast()
+        condition.unlock()
+    }
+
+    func snapshot(wait: TimeInterval = 0) -> Outcome {
+        condition.lock()
+        defer { condition.unlock() }
+        if wait > 0 {
+            let deadline = Date().addingTimeInterval(wait)
+            while result.state == "running" && condition.wait(until: deadline) {}
+        }
+        return result
+    }
+
+    func view(_ outcome: Outcome? = nil) -> JSON {
+        let current = outcome ?? snapshot()
+        var info: JSON = ["id": id, "target": target.rawValue, "state": current.state]
+        if !label.isEmpty { info["label"] = label }
+        if let parent = parent { info["parent_id"] = parent }
+        if !current.message.isEmpty { info["message"] = current.message }
+        if current.state == "completed" {
+            info["resumable"] = current.resumable
+            info["persisted"] = current.resumable && current.expiry != nil
+            if let expiry = current.expiry { info["expires_at"] = timestamp(expiry) }
+            if restored { info["restored"] = true }
+            if let warning = current.warning { info["storage_warning"] = warning }
+        }
+        return info
+    }
+}
+
+// The RPC loop owns the history. Only the cancellation bit and a completed
+// outcome cross the boundary between the server and a worker.
+final class TaskManager {
+    let config: Configuration
+    let store: SessionStore?
+    let runner: Running
+    private var jobs: [Job] = []
+
+    init(_ config: Configuration, runner: Running = ProcessRunner(), base: URL? = nil) {
+        self.config = config
+        self.runner = runner
+        store = config.days == 0 || config.nested ? nil : SessionStore(config, base: base)
+        store?.cleanup()
+    }
+
+    func peers(offset: Int) -> JSON {
+        let available = Dictionary(uniqueKeysWithValues: config.peers.map { ($0.rawValue, config.executable($0) != nil) })
+        let active = jobs.compactMap { job -> JSON? in
+            let value = job.snapshot()
+            return value.state == "running" ? job.view(value) : nil
+        }
+        var data: JSON = ["host": config.host.rawValue, "workspace": config.root, "mode": config.nested ? "worker" : "lead",
+                          "available": available, "nested": config.nested, "active": active, "recent": [JSON]()]
+        do {
+            let recent = try store?.records() ?? []
+            data["recent"] = recent.dropFirst(offset).prefix(10).map(\.summary)
+            if recent.count - offset > 10 { data["next_offset"] = offset + 10 }
+        } catch { data["storage_warning"] = SessionStore.warning }
+        return data
+    }
+
+    func find(_ id: String) throws -> Job {
+        if let job = jobs.first(where: { $0.id == id }) { return job }
+        do {
+            if let mapping = try store?.records(id: id).first { return Job(mapping) }
+        } catch { throw Failure.invalid(SessionStore.warning) }
+        throw Failure.invalid("Unknown or expired task ID for this workspace, host and permission configuration")
+    }
+
+    func delegate(_ target: Worker, prompt: String, label: String) throws -> JSON {
+        guard validLabel(label) else { throw Failure.invalid("Use a single-line label of at most 64 characters") }
+        return try start(target, prompt, label.trimmingCharacters(in: .whitespaces), parent: nil)
+    }
+
+    func resume(_ id: String, prompt: String) throws -> JSON {
+        let job = try find(id)
+        guard job.snapshot().resumable else {
+            throw Failure.invalid("Resume requires a completed task with resumable=true")
+        }
+        return try start(job.target, prompt, job.label, parent: job)
+    }
+
+    private func start(_ target: Worker, _ prompt: String, _ label: String, parent: Job?) throws -> JSON {
+        guard !config.nested else { throw Failure.invalid("Nested delegation is disabled") }
+        guard config.host != target else { throw Failure.invalid("Choose a registered peer other than the host") }
+        guard prompt.unicodeScalars.count <= maxPrompt,
+              !prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw Failure.invalid("Provide a non-empty task of at most 32000 characters")
+        }
+        guard let binary = config.executable(target) else { throw Failure.invalid("\(target.rawValue) executable unavailable.") }
+        let fd = open(config.root, O_RDONLY | O_DIRECTORY | O_CLOEXEC)
+        guard fd >= 0 else { throw Failure.invalid("Workspace unavailable") }
+        guard workspace_lock(fd) == 0 else {
+            let busy = errno == EWOULDBLOCK
+            close(fd)
+            throw Failure.invalid(busy ? "Workspace busy. Wait for the existing delegation." : "Workspace lock unavailable")
+        }
+        let job = Job(target: target, label: label, parent: parent?.id)
+        let initial = job.view()
+        if jobs.count >= 32 { jobs.removeFirst() }
+        jobs.append(job)
+        let session = parent?.snapshot().session
+        Task.detached { [config, runner, store] in
+            let outcome = Self.execute(job, binary, session, prompt, config, runner, store)
+            close(fd)
+            job.finish(outcome)
+        }
+        return initial
+    }
+
+    static func execute(_ job: Job, _ binary: String, _ session: String?, _ prompt: String,
+                        _ config: Configuration, _ runner: Running, _ store: SessionStore?) -> Outcome {
+        let deadline = monotonicTime + Double(config.timeout)
+        func invoke(_ args: [String], _ input: String, _ receive: (JSON) throws -> Void) throws {
+            let request = Invocation(command: binary, arguments: args, root: config.root, input: input,
+                                     deadline: deadline, stopped: job.stopped)
+            try request.check()
+            try runner.run(request, receive: receive)
+            try request.check()
+        }
+        do {
+            let adapter = job.target.adapter()
+            if job.target == .opencode, let id = session {
+                var checked = false
+                try invoke(OpenCode.lookup(id), "") {
+                    try OpenCode.verify($0, id: id, root: config.root)
+                    checked = true
+                }
+                guard checked else { throw Failure.invalid("OpenCode session lookup returned no data. No feedback sent.") }
+            }
+            var turn = Turn(expected: session)
+            try invoke(adapter.arguments(config, resume: session), prompt) { try adapter.feed($0, into: &turn) }
+            var result = Outcome(state: "completed", message: try turn.answer(), session: turn.session)
+            if let native = turn.session, let store = store {
+                do {
+                    result.expiry = try store.save(id: job.id, target: job.target, session: native, parent: job.parent, label: job.label)
+                } catch { result.warning = SessionStore.warning + " Only resumable in this process." }
+            }
+            return result
+        } catch let failure as Failure {
+            let state: String
+            switch failure {
+            case .invalid: state = "failed"
+            case .blocked: state = "blocked"
+            case .cancelled: state = "cancelled"
+            case .timeout: state = "timed_out"
+            }
+            return Outcome(state: state, message: failure.message)
+        } catch { return Outcome(state: "failed", message: "Unexpected worker failure") }
+    }
+
+    func shutdown() {
+        let running = jobs.filter { $0.snapshot().state == "running" }
+        for job in running { job.stop() }
+        for job in running { _ = job.snapshot(wait: 3) }
+    }
+}
