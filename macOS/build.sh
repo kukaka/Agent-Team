@@ -25,13 +25,14 @@ esac
 work=$(mktemp -d "$PWD/macOS/.build.XXXXXXXX")
 trap 'rm -rf "$work"' EXIT
 version=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' macOS/Info.plist)
+minimum_os=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" macOS/Info.plist)
 mkdir "$work/AgentTeam.iconset"
 xcrun swiftc -warnings-as-errors -module-cache-path "$work/cache" macOS/Icon.swift -o "$work/icon"
 "$work/icon" "$work/AgentTeam.iconset"
 iconutil -c icns "$work/AgentTeam.iconset" -o "$work/AgentTeam.icns"
 
 compile_product() {
-    xcrun swiftc -warnings-as-errors -Osize -whole-module-optimization -target "$arch-apple-macosx13.0" \
+    xcrun swiftc -warnings-as-errors -Osize -whole-module-optimization -target "$arch-apple-macosx$minimum_os" \
         -module-cache-path "$work/cache" "$@"
 }
 

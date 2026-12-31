@@ -2,7 +2,7 @@ import Foundation
 import CoreFoundation
 
 typealias JSON = [String: Any]
-let connectorVersion = "0.6.1"
+let connectorVersion = "0.6.2"
 let maxPrompt = 32_000, maxResult = 24_000, maxLabel = 64
 
 enum Failure: Error {

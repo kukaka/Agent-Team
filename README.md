@@ -41,12 +41,12 @@ SwiftUI 启动器将 Codex 分成两个入口。**Codex GUI** 用 ChatGPT 桌面
 
 ### macOS 安装与升级
 
-两个版本均要求 macOS 13 或更高版本。启动器和内置 Connector 使用相同的单一架构。仍需在本机安装并登录所需的 Agent 客户端。分发包采用本地临时签名，未经 Apple 公证，其他 Mac 可能会阻止首次打开。
+从当前源码构建的两个版本均支持 macOS 12 或更高版本。若旧版安装包提示需要 macOS 13，请在仓库根目录运行 `./macOS/build.sh`，再打开生成的 `Agent Team.app`。启动器和内置 Connector 使用相同的单一架构。仍需在本机安装并登录所需的 Agent 客户端。分发包采用本地临时签名，未经 Apple 公证，其他 Mac 可能会阻止首次打开。
 
 | Mac 芯片 | 分发包 |
 | --- | --- |
-| Apple Silicon | `Agent-Team-0.6.1-macOS-Apple-Silicon-arm64.zip` |
-| Intel | `Agent-Team-0.6.1-macOS-Intel-x86_64.zip` |
+| Apple Silicon | `Agent-Team-0.6.2-macOS-Apple-Silicon-arm64.zip` |
+| Intel | `Agent-Team-0.6.2-macOS-Intel-x86_64.zip` |
 
 - **首次接入**时，确认后启动器将内置服务写入 `~/Library/Application Support/Agent Team/agent-team-connector`。同一用户的项目共用这一份。之后移动或重命名 App 无需重新接入，也无需保留源码仓库。
 - **从 v0.5 及更早版本迁移**时，在新版 App 中为每个项目选择原负责人，重新勾选所需权限，点 **仅接入**，再重新加载 MCP。启动器会更新可识别的旧脚本配置，手动配置请按下文重新生成。新版使用独立会话库，旧任务 ID 无法在新版续接，旧库和各 CLI 历史保持原样。

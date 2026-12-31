@@ -41,12 +41,12 @@ The connector provides guidance via MCP initialization instructions and tool des
 
 ### Installing and upgrading on macOS
 
-Both builds require macOS 13 or later. The launcher and bundled connector target the same single architecture. Install the required agent clients and sign in separately. The builds use ad hoc signatures and lack Apple notarization, so another Mac may block the first launch.
+Both architectures support macOS 12 or later when built from the current source. If an older download requires macOS 13, run `./macOS/build.sh` from the repository root and open the resulting `Agent Team.app`. The launcher and bundled connector target the same single architecture. Install the required agent clients and sign in separately. The builds use ad hoc signatures and lack Apple notarization, so another Mac may block the first launch.
 
 | Mac chip | Archive |
 | --- | --- |
-| Apple Silicon | `Agent-Team-0.6.1-macOS-Apple-Silicon-arm64.zip` |
-| Intel | `Agent-Team-0.6.1-macOS-Intel-x86_64.zip` |
+| Apple Silicon | `Agent-Team-0.6.2-macOS-Apple-Silicon-arm64.zip` |
+| Intel | `Agent-Team-0.6.2-macOS-Intel-x86_64.zip` |
 
 - **First connection.** After confirmation, the launcher installs the connector at `~/Library/Application Support/Agent Team/agent-team-connector`. All projects for that user share this copy. You can then move or rename the app without reconnecting, and you can use it without the repository.
 - **Upgrading from v0.5 or earlier.** For each project and lead, reselect the required permissions, click **仅接入** and reload MCP. The launcher updates recognized legacy entries. Regenerate any manually maintained configurations. The native version starts a separate mapping database. Old task IDs cannot resume in it. The previous database and CLI histories stay intact.

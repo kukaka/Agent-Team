@@ -2,12 +2,33 @@ import SwiftUI
 import AppKit
 
 @main
+enum Launcher {
+    // Swift 5.7's SceneBuilder cannot branch on API availability.
+    static func main() {
+        if #available(macOS 13, *) {
+            AgentTeamApp.main()
+        } else {
+            MontereyApp.main()
+        }
+    }
+}
+
+@available(macOS 13, *)
 struct AgentTeamApp: App {
     var body: some Scene {
         Window("Agent Team", id: "launcher") {
             LauncherView()
         }
         .windowResizability(.contentSize)
+        .commands { CommandGroup(replacing: .newItem) {} }
+    }
+}
+
+private struct MontereyApp: App {
+    var body: some Scene {
+        WindowGroup("Agent Team") {
+            LauncherView()
+        }
         .commands { CommandGroup(replacing: .newItem) {} }
     }
 }

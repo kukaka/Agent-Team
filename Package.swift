@@ -1,4 +1,4 @@
-// swift-tools-version: 5.8
+// swift-tools-version: 5.7
 import PackageDescription
 
 var targets: [Target] = [
@@ -12,4 +12,4 @@ targets.append(.executableTarget(name: "AgentTeamApp"))
 products.append(.executable(name: "AgentTeam", targets: ["AgentTeamApp"]))
 #endif
 
-let package = Package(name: "AgentTeam", platforms: [.macOS(.v13)], products: products, targets: targets)
+let package = Package(name: "AgentTeam", platforms: [.macOS(.v12)], products: products, targets: targets)
