@@ -98,10 +98,19 @@ CONNECTOR="$HOME/Library/Application Support/Agent Team/agent-team-connector"
 | `--codex-write` | 作为主程的 Codex 使用 `--sandbox workspace-write`。默认的 `codex exec` 通常只读。 |
 | `--claude-accept-edits` | 作为主程的 Claude 使用 `--permission-mode acceptEdits`，会自动批准文件编辑和部分文件系统命令。仅用于信任的目录。 |
 | `--bin claude=/绝对路径/claude` | 指定 CLI 路径，可重复。支持 `codex`、`claude`、`opencode`。桌面端找不到终端里的可执行文件时使用。 |
-| `--timeout 1200` | 单次运行时限，单位秒，范围 1 至 86400。 |
+| `--timeout 1200` | 单轮总时限，单位秒，范围 0 至 86400。设为 0 表示不限总时长，只按心跳判断。 |
+| `--idle-timeout 1800` | 无输出空闲上限，单位秒，范围 1 至 86400。worker 只要还在输出就继续，连续无输出超过该秒数才终止。 |
+| `--opencode-standalone` | OpenCode 改回 `run --standalone`，不启动私有服务和事件流。仅用于排查。 |
 | `--session-days 30` | 新映射保存天数，默认 30，范围 0 至 3650。设为 0 时只用内存，不读写已有数据库。 |
 
-OpenCode 用 `run --standalone`，保持自己的默认 agent、模型和项目权限。非交互模式会拒绝需要人工确认的请求。请在 OpenCode 自己的设置里授权所需操作。connector 不传 `--auto`，也不提供任意命令或额外参数接口。
+OpenCode 每轮任务会启动一个私有服务（`opencode serve --hostname 127.0.0.1 --port 0`），随机生成 `OPENCODE_PASSWORD` 只经环境变量传给子进程，任务结束即关闭；同时订阅它的 `/api/event` 事件流。worker 仍是 `opencode run --server <URL> --format json`，保持自己的默认 agent、模型和项目权限。connector 不传 `--auto`，也不提供任意命令或额外参数接口；非交互模式会拒绝需要人工确认的请求，请在 OpenCode 自己的设置里授权所需操作。
+
+## 超时、心跳与进度
+
+- **心跳**：worker 的任何输出字节都算心跳，OpenCode 还额外提供事件流（`shell.*`、`session.tool.*`、`session.step.*`、`session.usage.updated`、`session.text.delta`）。`status` 在运行中返回 `progress`（已用秒数、事件数、最近一行）和 `heartbeat`（距上次信号秒数、空闲上限、信号来源）。
+- **结束条件**：取消、空闲上限（`--idle-timeout`）或总时限（`--timeout`，0 为不限）。取消和超时都会先让 worker 收尾（Claude 走 SIGTERM 并留 5 秒，OpenCode 走 `session.interrupt`），再终止进程组。
+- **可续接**：`timed_out`、`cancelled`、`failed`、`blocked` 只要拿到了原生会话 ID，`resumable` 就是 `true`，可以 `resume` 续做。
+- **不要轮询**：等待期间只用 `status`（`wait_seconds` 最长 600 秒），不要读 worker 的文件、日志或进程。
 
 ## 在对话里派工
 
@@ -160,12 +169,12 @@ OpenCode 用 `run --standalone`，保持自己的默认 agent、模型和项目�
 | --- | --- | --- |
 | `peers` | `{"offset":0}` | 查看负责人、协作模式、固定工作目录、可执行文件、当前进程的运行中任务和可找回的近期会话。不会测试登录。 |
 | `delegate` | `{"target":"claude","task":"…","label":"订单 CSV 实现"}` | 返回 `id`、`target`、`state`。可选标签仅用于查找，正文最多 32,000 个字符，按原文送入 stdin。 |
-| `resume` | `{"id":"…","task":"验收意见"}` | 凭已完成的任务 ID 续接原主程，返回新的任务 ID。与首次派工共用同一目录、权限参数、正文长度限制和超时策略。 |
-| `status` | `{"id":"…","wait_seconds":15}` | 最多等 20 秒，默认立即返回。仍为 `running` 时继续查询同一个 ID，避免重复派工。 |
+| `resume` | `{"id":"…","task":"验收意见"}` | 凭已结束且 `resumable=true` 的任务 ID 续接原主程，返回新的任务 ID。同一对话里的后续任务也应优先用它复用会话。与首次派工共用同一目录、权限参数、正文长度限制和超时策略。 |
+| `status` | `{"id":"…","wait_seconds":600}` | 最多等 600 秒，默认立即返回。运行中返回 `progress` 与 `heartbeat`；仍为 `running` 时继续查询同一个 ID，避免重复派工。 |
 | `cancel` | `{"id":"…"}` | 请求终止该进程组，必要时再查状态。已有改动保留。 |
 
 - `completed` 表示收到了正常结束事件和答复。请继续检查代码、审批拒绝和测试结果。原生 agent 可能在文本中报告无法完成。
-- `blocked` 表示检测到 Claude 的权限拒绝。`failed`、`timed_out`、`cancelled` 分别表示执行失败、超时和取消。重试前先核对已有改动。
+- `blocked` 表示检测到 Claude 的权限拒绝。`failed`、`timed_out`、`cancelled` 分别表示执行失败、超时（含空闲超时）和取消。重试前先核对已有改动；这些状态只要有原生会话 ID 就可以 `resume`。
 - MCP 进程内保留最近 32 个任务的状态和报告。单份报告最多 24,000 个字符，超出会标记截断。断开连接会请求停止在途任务，未完成的任务不会自动恢复。原生 CLI 自己的历史记录仍由它管理。
 - 目录锁只约束指向同一个目录的本 connector 实例，不拦截负责人、编辑器、其他终端或不同子目录的写入。委派期间请让负责人等候，或处理无关文件。
 - 工作目录不是沙箱。子进程继承 MCP 进程的环境，继续使用原生凭据、网络、配置和模型服务，可能产生费用。仅向目标 agent 发送获准共享的内容。connector 不转发原始工具日志、推理事件或 stderr。排障时请检查原生 CLI 配置和日志。

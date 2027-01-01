@@ -208,6 +208,51 @@ extension ConnectorTests {
                   "resume reuses the native session")
     }
 
+    static func opencodeServerTests(_ config: Configuration) throws {
+        try check(OpenCodeServerKit.listeningURL("server listening on http://127.0.0.1:52108") == "http://127.0.0.1:52108",
+                  "parse listening URL")
+        try check(OpenCodeServerKit.listeningURL("server listening on http://127.0.0.1:abc") == nil &&
+                  OpenCodeServerKit.listeningURL("starting") == nil, "reject malformed listening lines")
+        try check(OpenCodeServerKit.isKeepalive(": heartbeat") && !OpenCodeServerKit.isKeepalive("data: {}"),
+                  "keepalive frames")
+        let shellInfo: JSON = ["command": "sleep 20"]
+        let shellData: JSON = ["info": shellInfo]
+        let shell: JSON = ["type": "shell.created", "data": shellData]
+        try check(OpenCodeServerKit.progress(shell) == "shell started: sleep 20", "shell progress")
+        let deltaData: JSON = ["delta": "DONE"]
+        let delta: JSON = ["type": "session.text.delta", "data": deltaData]
+        try check(OpenCodeServerKit.progress(delta) == "DONE", "text delta progress")
+        let project: JSON = ["type": "project.updated"]
+        try check(OpenCodeServerKit.progress(project) == nil, "ignore unrelated events")
+        try check(OpenCodeServerKit.frame("data: {\"type\":\"shell.exited\"}")?["type"] as? String == "shell.exited",
+                  "parse data frame")
+        try check(OpenCodeServerKit.frame(": heartbeat") == nil && OpenCodeServerKit.frame("data: not json") == nil,
+                  "reject comments and malformed frames")
+        try check(OpenCodeServerKit.password().count == 32, "password length")
+
+        let context = OpenCodeContext(password: "pw")
+        context.setURL("http://127.0.0.1:1234")
+        try check(OpenCode().arguments(config, resume: openID, context: context) ==
+                  ["run", "--server", "http://127.0.0.1:1234", "--format", "json", "--session", openID],
+                  "server arguments")
+        try check(OpenCode().lookupArguments(openID, context) ==
+                  ["api", "--server", "http://127.0.0.1:1234", "session.get", "--param", "sessionID=" + openID],
+                  "server lookup")
+        try check(OpenCode().environment(context)["OPENCODE_PASSWORD"] == "pw", "server password environment")
+        try check(OpenCode().arguments(config, resume: nil, context: nil) == ["run", "--standalone", "--format", "json"],
+                  "legacy arguments without a server")
+        OpenCode().interrupt(nil, nil, config)
+        OpenCode().end(nil)
+
+        let legacy = try Configuration.parse(["serve", "--workspace", config.root, "--host", "codex",
+                                              "--opencode-standalone"])
+        try check(!legacy.opencodeServer, "explicit standalone switch")
+        let server = try Configuration.parse(["serve", "--workspace", config.root, "--host", "codex"])
+        try check(server.opencodeServer, "private server by default")
+        try check(try server.render(command: "/c").contains("--opencode-standalone") == false &&
+                  legacy.render(command: "/c").contains("--opencode-standalone"), "render the switch")
+    }
+
     static func runner(_ root: String) throws {
         var lines = Lines(limit:4)
         var values = [Data]()

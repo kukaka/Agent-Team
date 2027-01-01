@@ -107,12 +107,15 @@ struct ConnectorTests {
             defer { try? FileManager.default.removeItem(at: dir) }
             let root = resolved(dir.path)
             let bins = Dictionary(uniqueKeysWithValues: Worker.allCases.map { ($0, "/bin/sh") })
-            let config = Configuration(host: .codex, root: root, days: 0, binaries: bins, nested: false)
+            // Unit tests never start a real server, so OpenCode keeps the legacy standalone path.
+            let config = Configuration(host: .codex, root: root, days: 0, binaries: bins,
+                                       opencodeServer: false, nested: false)
             try arguments(config)
             try adapters(config)
             try delegation(config, dir)
             try failures(config)
             try failureResumeTests(config)
+            try opencodeServerTests(config)
             try storage(config, dir)
             try protocolTests(config)
             try progressTests(config)

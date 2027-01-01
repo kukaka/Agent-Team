@@ -2,7 +2,7 @@ import Foundation
 import CoreFoundation
 
 typealias JSON = [String: Any]
-let connectorVersion = "0.6.2"
+let connectorVersion = "0.7.0"
 let maxPrompt = 32_000, maxResult = 24_000, maxLabel = 64, progressLimit = 240
 
 enum Failure: Error {
@@ -54,17 +54,19 @@ struct Configuration {
     var binaries: [Worker: String] = [:]
     var codexWrite = false
     var claudeEdits = false
+    /// OpenCode runs against a per-task private server unless this is disabled explicitly.
+    var opencodeServer = true
     var nested = ProcessInfo.processInfo.environment["AGENT_TEAM_CHILD"] == "1"
 
     var peers: [Worker] { Worker.allCases.filter { $0 != host } }
 
     static func parse(_ args: [String]) throws -> Configuration {
-        let usage = Failure.invalid("Usage: agent-team-connector config|serve --host codex|claude|opencode --workspace PATH [--bin NAME=/PATH] [--timeout 1200] [--idle-timeout 1800] [--session-days 30] [--codex-write] [--claude-accept-edits]")
+        let usage = Failure.invalid("Usage: agent-team-connector config|serve --host codex|claude|opencode --workspace PATH [--bin NAME=/PATH] [--timeout 1200] [--idle-timeout 1800] [--session-days 30] [--codex-write] [--claude-accept-edits] [--opencode-standalone]")
         guard let mode = args.first, ["serve", "config"].contains(mode) else { throw usage }
         var rest = args.dropFirst()
         var options: [String: String] = [:], paths: [Worker: String] = [:]
         while let flag = rest.popFirst() {
-            if ["--codex-write", "--claude-accept-edits"].contains(flag) {
+            if ["--codex-write", "--claude-accept-edits", "--opencode-standalone"].contains(flag) {
                 options[flag] = "yes"
                 continue
             }
@@ -86,7 +88,8 @@ struct Configuration {
               let idle = Int(options["--idle-timeout"] ?? "1800"), (1...86400).contains(idle),
               let days = Int(options["--session-days"] ?? "30"), (0...3650).contains(days) else { throw usage }
         return Configuration(host: host, root: resolved(path), timeout: timeout, idleTimeout: idle, days: days, binaries: paths,
-                             codexWrite: options["--codex-write"] != nil, claudeEdits: options["--claude-accept-edits"] != nil)
+                             codexWrite: options["--codex-write"] != nil, claudeEdits: options["--claude-accept-edits"] != nil,
+                             opencodeServer: options["--opencode-standalone"] == nil)
     }
 
     func executable(_ worker: Worker) -> String? {
@@ -112,6 +115,7 @@ struct Configuration {
         }
         if codexWrite { args.append("--codex-write") }
         if claudeEdits { args.append("--claude-accept-edits") }
+        if !opencodeServer { args.append("--opencode-standalone") }
         switch host {
         case .codex:
             return try "[mcp_servers.agent_team]\ncommand = \(encoded(command))\nargs = \(encoded(args))\nenv_vars = [\"AGENT_TEAM_CHILD\"]"

@@ -236,10 +236,11 @@ final class TaskManager {
         let started = monotonicTime
         let hardDeadline = config.timeout == 0 ? nil : started + Double(config.timeout)
         let idleLimit = Double(config.idleTimeout)
-        func invoke(_ args: [String], _ input: String, _ receive: (JSON) throws -> Void) throws {
+        func invoke(_ args: [String], _ input: String, _ overrides: [String: String],
+                    _ receive: (JSON) throws -> Void) throws {
             let request = Invocation(command: binary, arguments: args, root: config.root, input: input,
                                      hardDeadline: hardDeadline, idleLimit: idleLimit, stopped: job.stopped,
-                                     grace: job.target == .claude ? 5 : 0.5)
+                                     grace: job.target == .claude ? 5 : 0.5, overrides: overrides)
             job.attach(request)
             try request.check()
             try runner.run(request, receive: receive)
@@ -252,25 +253,32 @@ final class TaskManager {
                 result.expiry = try store.save(id: job.id, target: job.target, session: native, parent: job.parent, label: job.label)
             } catch { result.warning = SessionStore.warning + " Only resumable in this process." }
         }
+        let adapter = job.target.adapter()
+        var context: WorkerContext?
         var turn = Turn(expected: session)
         do {
-            let adapter = job.target.adapter()
-            if job.target == .opencode, let id = session {
+            context = try adapter.begin(config, job)
+            if let id = session, let lookup = adapter.lookupArguments(id, context) {
                 var checked = false
-                try invoke(OpenCode.lookup(id), "") {
-                    try OpenCode.verify($0, id: id, root: config.root)
+                try invoke(lookup, "", adapter.environment(context)) { event in
+                    try adapter.verify(event, session: id, root: config.root)
                     checked = true
                 }
-                guard checked else { throw Failure.invalid("OpenCode session lookup returned no data. No feedback sent.") }
+                guard checked else { throw Failure.invalid("Session lookup returned no data. No feedback sent.") }
             }
-            try invoke(adapter.arguments(config, resume: session), prompt) { event in
+            try invoke(adapter.arguments(config, resume: session, context: context), prompt,
+                       adapter.environment(context)) { event in
                 try adapter.feed(event, into: &turn)
                 job.note(adapter.progress(event))
             }
             var result = Outcome(state: "completed", message: try turn.answer(), session: turn.session)
             persist(&result)
+            adapter.end(context)
             return result
         } catch let failure as Failure {
+            // A worker that owns its own server keeps executing, so stop the session before the teardown.
+            adapter.interrupt(turn.session, context, config)
+            adapter.end(context)
             let state: String
             switch failure {
             case .invalid: state = "failed"
@@ -282,6 +290,8 @@ final class TaskManager {
             persist(&result)
             return result
         } catch {
+            adapter.interrupt(turn.session, context, config)
+            adapter.end(context)
             var result = Outcome(state: "failed", message: "Unexpected worker failure", session: turn.session)
             persist(&result)
             return result

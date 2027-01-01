@@ -98,10 +98,19 @@ Reload the client or start a new session, then confirm the project and MCP trust
 | `--codex-write` | Codex as a worker uses `--sandbox workspace-write`. The default `codex exec` is usually read-only. |
 | `--claude-accept-edits` | Claude as a worker uses `--permission-mode acceptEdits`, which auto-approves file edits and some filesystem commands. Use it only in directories you trust. |
 | `--bin claude=/absolute/path/claude` | Pin a CLI path if your desktop client cannot find a worker. Repeat for each CLI as needed. Supported names are `codex`, `claude` and `opencode`. |
-| `--timeout 1200` | Time limit per run, in seconds, from 1 to 86400. |
+| `--timeout 1200` | Total limit per round, in seconds, from 0 to 86400. With 0 there is no total limit and only the heartbeat decides. |
+| `--idle-timeout 1800` | Idle limit in seconds, from 1 to 86400. A worker keeps running while it produces output and is stopped only after this many seconds without any output. |
+| `--opencode-standalone` | OpenCode falls back to `run --standalone` without the private server and event stream. For troubleshooting only. |
 | `--session-days 30` | Days to keep new session mappings, 30 by default, from 0 to 3650. With 0 the server keeps mappings in memory only and neither reads nor writes the database. |
 
-OpenCode runs with `run --standalone`, keeping its own default agent, model and project permissions. Non-interactive mode refuses requests that need a human confirmation, so authorize what you need in OpenCode's own settings. The connector never passes `--auto`, and offers no way to run arbitrary commands or extra arguments.
+Each OpenCode round starts a private server (`opencode serve --hostname 127.0.0.1 --port 0`) with a random `OPENCODE_PASSWORD` that only travels through the child environment, and subscribes to its `/api/event` stream. The worker is still `opencode run --server <URL> --format json`, keeping its own default agent, model and project permissions. The connector never passes `--auto` and offers no way to run arbitrary commands or extra arguments; non-interactive mode refuses requests that need a human confirmation, so authorize what you need in OpenCode's own settings.
+
+## Timeouts, heartbeat and progress
+
+- **Heartbeat**: any output byte from the worker counts, and OpenCode adds its event stream (`shell.*`, `session.tool.*`, `session.step.*`, `session.usage.updated`, `session.text.delta`). While running, `status` returns `progress` (elapsed seconds, event count, last line) and `heartbeat` (seconds since the last signal, idle limit, signal source).
+- **Ending conditions**: cancel, the idle limit (`--idle-timeout`) or the total limit (`--timeout`, 0 disables it). Cancel and timeout first let the worker wind down (SIGTERM with a 5 second grace for Claude, `session.interrupt` for OpenCode) and then stop the process group.
+- **Resumable**: `timed_out`, `cancelled`, `failed` and `blocked` report `resumable=true` whenever a native session ID was confirmed, so `resume` can continue them.
+- **Do not poll**: while waiting, use only `status` (`wait_seconds` up to 600) and never read worker files, logs or processes.
 
 ## Delegating from a conversation
 
@@ -160,12 +169,12 @@ Each successful delegation or rework round is timed separately and expires after
 | --- | --- | --- |
 | `peers` | `{"offset":0}` | Shows the lead, collaboration mode, pinned workspace, detected worker executables, running tasks in this process and recent recoverable sessions. It does not test logins. |
 | `delegate` | `{"target":"claude","task":"…","label":"order CSV implementation"}` | Returns `id`, `target`, `state`. The optional label is only used for lookup; the task text is at most 32,000 characters and goes to stdin verbatim. |
-| `resume` | `{"id":"…","task":"review notes"}` | Continues the same worker from a completed task ID and returns a new task ID. It shares the directory, permission options, text length limit and timeout policy with the first delegation. |
-| `status` | `{"id":"…","wait_seconds":15}` | Waits at most 20 seconds; returns immediately by default. While it is still `running`, keep querying the same ID instead of delegating again. |
+| `resume` | `{"id":"…","task":"review notes"}` | Continues the same worker from a finished task ID with `resumable=true` and returns a new task ID. Follow-up work in the same conversation should also use it to reuse the session. It shares the directory, permission options, text length limit and timeout policy with the first delegation. |
+| `status` | `{"id":"…","wait_seconds":600}` | Waits at most 600 seconds; returns immediately by default. While running it returns `progress` and `heartbeat`; while it is still `running`, keep querying the same ID instead of delegating again. |
 | `cancel` | `{"id":"…"}` | Asks the process group to stop; check the state afterwards if needed. Changes already made stay. |
 
 - `completed` means a normal end event and an answer arrived. Keep checking the code, the approval denials and the test results — a native agent may report in its text that it could not finish.
-- `blocked` means Claude permission denials were detected. `failed`, `timed_out` and `cancelled` mean execution failed, timed out or was cancelled. Check the existing changes before retrying.
+- `blocked` means Claude permission denials were detected. `failed`, `timed_out` (including the idle limit) and `cancelled` mean execution failed, timed out or was cancelled. Check the existing changes before retrying; all of them can be resumed when a native session ID was confirmed.
 - The MCP process keeps the state and report of the 32 most recent tasks. A single report is at most 24,000 characters; longer ones are marked as truncated. A disconnect asks in-flight tasks to stop, and unfinished tasks are not resumed automatically. Each native CLI still manages its own history.
 - The directory lock only binds connector instances pointing at the same directory; it does not stop the lead, an editor, another terminal or a different subdirectory from writing. While a delegation runs, let the lead wait or work on unrelated files.
 - The workspace is not a sandbox. The child process inherits the MCP process environment and keeps using the native credentials, network, configuration and model service, which may cost money. Send only content you are allowed to share. The connector does not forward raw tool logs, reasoning events or stderr — check the native CLI's configuration and logs when debugging.

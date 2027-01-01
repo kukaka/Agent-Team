@@ -150,8 +150,12 @@ struct ProcessRunner: Running {
         argv.append(nil)
         env.append(nil)
         var pid: pid_t = 0
-        guard posix_spawn(&pid, request.command, &actions, &attributes, &argv, &env) == 0, pid > 0
-        else { throw Failure.invalid("Could not launch the selected CLI. Check installation and permissions.") }
+        let spawned = posix_spawn(&pid, request.command, &actions, &attributes, &argv, &env)
+        guard spawned == 0, pid > 0
+        else {
+            let reason = spawned == 0 ? "no process id" : String(cString: strerror(spawned))
+            throw Failure.invalid("Could not launch the selected CLI (\(reason)). Check installation and permissions.")
+        }
         return pid
     }
 
