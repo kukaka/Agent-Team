@@ -10,8 +10,9 @@ struct Outcome {
     var expiry: Int?
     var warning: String?
 
+    // Any finished task that confirmed a native session can be continued, not only completed ones.
     var resumable: Bool {
-        state == "completed" && session != nil && (expiry ?? Int.max) > Int(Date().timeIntervalSince1970)
+        state != "running" && session != nil && (expiry ?? Int.max) > Int(Date().timeIntervalSince1970)
     }
 }
 
@@ -97,7 +98,7 @@ final class Job {
         if let parent = parent { info["parent_id"] = parent }
         if !current.message.isEmpty { info["message"] = current.message }
         if current.state == "running" { info["progress"] = progressView() }
-        if current.state == "completed" {
+        if current.state != "running" {
             info["resumable"] = current.resumable
             info["persisted"] = current.resumable && current.expiry != nil
             if let expiry = current.expiry { info["expires_at"] = timestamp(expiry) }
@@ -168,7 +169,7 @@ final class TaskManager {
     func resume(_ id: String, prompt: String) throws -> JSON {
         let job = try find(id)
         guard job.snapshot().resumable else {
-            throw Failure.invalid("Resume requires a completed task with resumable=true")
+            throw Failure.invalid("Resume requires a finished task with resumable=true")
         }
         return try start(job.target, prompt, job.label, parent: job)
     }
@@ -206,11 +207,20 @@ final class TaskManager {
         let deadline = monotonicTime + Double(config.timeout)
         func invoke(_ args: [String], _ input: String, _ receive: (JSON) throws -> Void) throws {
             let request = Invocation(command: binary, arguments: args, root: config.root, input: input,
-                                     deadline: deadline, stopped: job.stopped)
+                                     deadline: deadline, stopped: job.stopped,
+                                     grace: job.target == .claude ? 5 : 0.5)
             try request.check()
             try runner.run(request, receive: receive)
             try request.check()
         }
+        // A confirmed native session survives every ending, so a stopped or failed task can be continued.
+        func persist(_ result: inout Outcome) {
+            guard let native = result.session, let store = store else { return }
+            do {
+                result.expiry = try store.save(id: job.id, target: job.target, session: native, parent: job.parent, label: job.label)
+            } catch { result.warning = SessionStore.warning + " Only resumable in this process." }
+        }
+        var turn = Turn(expected: session)
         do {
             let adapter = job.target.adapter()
             if job.target == .opencode, let id = session {
@@ -221,17 +231,12 @@ final class TaskManager {
                 }
                 guard checked else { throw Failure.invalid("OpenCode session lookup returned no data. No feedback sent.") }
             }
-            var turn = Turn(expected: session)
             try invoke(adapter.arguments(config, resume: session), prompt) { event in
                 try adapter.feed(event, into: &turn)
                 job.note(adapter.progress(event))
             }
             var result = Outcome(state: "completed", message: try turn.answer(), session: turn.session)
-            if let native = turn.session, let store = store {
-                do {
-                    result.expiry = try store.save(id: job.id, target: job.target, session: native, parent: job.parent, label: job.label)
-                } catch { result.warning = SessionStore.warning + " Only resumable in this process." }
-            }
+            persist(&result)
             return result
         } catch let failure as Failure {
             let state: String
@@ -241,8 +246,14 @@ final class TaskManager {
             case .cancelled: state = "cancelled"
             case .timeout: state = "timed_out"
             }
-            return Outcome(state: state, message: failure.message)
-        } catch { return Outcome(state: "failed", message: "Unexpected worker failure") }
+            var result = Outcome(state: state, message: failure.message, session: turn.session)
+            persist(&result)
+            return result
+        } catch {
+            var result = Outcome(state: "failed", message: "Unexpected worker failure", session: turn.session)
+            persist(&result)
+            return result
+        }
     }
 
     func shutdown() {

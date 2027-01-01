@@ -176,6 +176,34 @@ extension ConnectorTests {
         try check(tail.unicodeScalars.count == progressLimit, "progress text stays bounded")
     }
 
+    static func failureResumeTests(_ config: Configuration) throws {
+        let info: JSON = ["id": openID, "location": ["directory": config.root]]
+        let wrapped: JSON = ["data": info]
+        let part: JSON = ["text": "partial"]
+        let event: JSON = ["type": "text", "part": part, "sessionID": openID]
+        let timing = Stream { request, receive in
+            if request.arguments.first == "api" { try receive(wrapped); return }
+            try receive(event)
+            throw Failure.timeout
+        }
+        let manager = TaskManager(config, runner: timing)
+        defer { manager.shutdown() }
+        let started = try manager.delegate(.opencode, prompt: "x", label: "keep")
+        let id = started["id"] as! String
+        let outcome = try manager.find(id).snapshot(wait: 3)
+        try check(outcome.state == "timed_out" && outcome.session == openID && outcome.resumable,
+                  "timeout keeps the native session")
+        let view = try manager.find(id).view()
+        try check(view["resumable"] as? Bool == true, "timed out task reports resumable")
+        try check(try !encoded(view).contains(openID), "native ID stays private after failure")
+        let resumed = try manager.resume(id, prompt: "continue")
+        try check(resumed["parent_id"] as? String == id, "resume after timeout")
+        _ = try manager.find(resumed["id"] as! String).snapshot(wait: 3)
+        let last = timing.calls.last!
+        try check(last.arguments.contains("--session") && last.arguments.contains(openID),
+                  "resume reuses the native session")
+    }
+
     static func runner(_ root: String) throws {
         var lines = Lines(limit:4)
         var values = [Data]()

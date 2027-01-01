@@ -40,6 +40,19 @@ struct Invocation {
     let input: String
     let deadline: TimeInterval
     let stopped: () -> Bool
+    /// Seconds between SIGTERM and SIGKILL, so a worker can run its shutdown hooks.
+    let grace: TimeInterval
+
+    init(command: String, arguments: [String], root: String, input: String,
+         deadline: TimeInterval, stopped: @escaping () -> Bool, grace: TimeInterval = 0.5) {
+        self.command = command
+        self.arguments = arguments
+        self.root = root
+        self.input = input
+        self.deadline = deadline
+        self.stopped = stopped
+        self.grace = grace
+    }
 
     func check() throws {
         if stopped() { throw Failure.cancelled }
@@ -123,7 +136,8 @@ struct ProcessRunner: Running {
             try? reader.close()
             if !reaped {
                 // Keep the child unreaped until the group is stopped to avoid PID reuse.
-                Self.terminate(pid)
+                let wait = min(request.grace, 30) * 1_000_000
+                Self.terminate(pid, pause: { usleep(useconds_t(wait)) })
                 while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
             }
         }
@@ -135,6 +149,8 @@ struct ProcessRunner: Running {
             else if result == -1 && errno != EINTR { throw ioError }
             else { usleep(20_000) }
         }
+        // A cancel or timeout that raced with the child's exit still wins over a generic failure.
+        try request.check()
         guard status == 0 else {
             throw Failure.invalid("CLI exited unsuccessfully (status \(status >> 8), signal \(status & 127)). Check authentication, project trust and configuration.")
         }

@@ -97,6 +97,7 @@ struct ConnectorTests {
             try adapters(config)
             try delegation(config, dir)
             try failures(config)
+            try failureResumeTests(config)
             try storage(config, dir)
             try protocolTests(config)
             try progressTests(config)
