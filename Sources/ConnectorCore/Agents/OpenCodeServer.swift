@@ -124,8 +124,10 @@ enum OpenCodeServerKit {
         }
     }
 
-    /// Spawns a child in its own process group with stdout on `output` and stdin/stderr on /dev/null.
+    /// Spawns a child in its own process group with stdout on `output`. stdin comes from `input`
+    /// when given, otherwise from /dev/null; stderr always goes to /dev/null.
     static func spawn(command: String, arguments: [String], root: String, environment: [String: String],
+                      input: Int32? = nil, closeInput: Int32? = nil,
                       output: Int32, closeOutput: Int32) throws -> pid_t {
         #if os(Linux)
         var actions = posix_spawn_file_actions_t()
@@ -147,6 +149,12 @@ enum OpenCodeServerKit {
         #if os(macOS)
         flags |= Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)
         #endif
+        let stdinReady: Bool
+        if let input {
+            stdinReady = posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO) == 0
+        } else {
+            stdinReady = posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0
+        }
         guard posix_spawnattr_setflags(&attributes, flags) == 0,
               posix_spawnattr_setpgroup(&attributes, 0) == 0,
               posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
@@ -154,9 +162,9 @@ enum OpenCodeServerKit {
               posix_spawn_file_actions_addchdir_np(&actions, root) == 0,
               posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) == 0,
               posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0,
-              posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "/dev/null", O_RDONLY, 0) == 0
+              stdinReady
         else { throw ioError }
-        for fd in [output, closeOutput] where fd > STDERR_FILENO {
+        for fd in [input, output, closeInput, closeOutput].compactMap({ $0 }) where fd > STDERR_FILENO {
             guard posix_spawn_file_actions_addclose(&actions, fd) == 0 else { throw ioError }
         }
         var argv = ([command] + arguments).map { strdup($0) }
@@ -254,6 +262,11 @@ enum OpenCodeServerKit {
         let deadline = Date().addingTimeInterval(5)
         while process.isRunning && Date() < deadline { usleep(20_000) }
         if process.isRunning { process.terminate() }
+    }
+
+    /// curl reads its credentials from stdin, so the password never appears in the argument list.
+    static func curlConfig(_ password: String) -> String {
+        "user = \"opencode:\(password)\"\n"
     }
 
     static var curl: String? {

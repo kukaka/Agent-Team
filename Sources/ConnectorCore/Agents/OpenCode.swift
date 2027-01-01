@@ -80,15 +80,20 @@ struct OpenCode: AgentAdapter {
         context.setURL(url)
 
         if let curl = OpenCodeServerKit.curl {
-            let streamOut = Pipe()
+            let streamOut = Pipe(), streamIn = Pipe()
+            try? streamIn.fileHandleForWriting.write(contentsOf: Data(OpenCodeServerKit.curlConfig(password).utf8))
             if let stream = try? OpenCodeServerKit.spawn(
-                command: curl, arguments: ["-sN", "-u", "opencode:\(password)", url + "/api/event"],
+                command: curl, arguments: ["-sN", "-K", "-", url + "/api/event"],
                 root: config.root, environment: env,
+                input: streamIn.fileHandleForReading.fileDescriptor,
+                closeInput: streamIn.fileHandleForWriting.fileDescriptor,
                 output: streamOut.fileHandleForWriting.fileDescriptor,
                 closeOutput: streamOut.fileHandleForReading.fileDescriptor) {
                 context.adopt(stream)
                 context.adopt(streamOut.fileHandleForReading)
                 try? streamOut.fileHandleForWriting.close()
+                try? streamIn.fileHandleForReading.close()
+                try? streamIn.fileHandleForWriting.close()
                 OpenCodeServerKit.stream(streamOut.fileHandleForReading, job: job, context: context)
             }
         }
