@@ -122,6 +122,11 @@ struct UnitTests {
         for host in Agent.allCases {
             let args = tools.arguments(for: host, root: root, codexWrite: false, claudeEdits: false)
             try check(args.contains(root.path) && args.contains(host.rawValue), "host and cwd")
+            try check(args.contains("--timeout") && args.contains("1200") &&
+                      args.contains("--idle-timeout") && args.contains("1800"), "default limits")
+            let custom = tools.arguments(for: host, root: root, codexWrite: false, claudeEdits: false,
+                                         timeout: 0, idleTimeout: 600)
+            try check(custom.contains("0") && custom.contains("600"), "custom limits")
             try check(!args.contains(host.rawValue + "=/bin/" + host.rawValue), "exclude self")
             try check(!args.contains("--codex-write") && !args.contains("--claude-accept-edits"), "no escalation")
             try check(args.first == "serve" && !args.contains("--lead-mode"), "single role, native command")

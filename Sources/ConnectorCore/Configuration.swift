@@ -6,12 +6,13 @@ let connectorVersion = "0.6.2"
 let maxPrompt = 32_000, maxResult = 24_000, maxLabel = 64, progressLimit = 240
 
 enum Failure: Error {
-    case invalid(String), blocked(String), cancelled, timeout
+    case invalid(String), blocked(String), cancelled, timeout, idleTimeout
     var message: String {
         switch self {
         case .invalid(let text), .blocked(let text): return text
         case .cancelled: return "Cancelled. Check the workspace for partial edits."
         case .timeout: return "Timed out. Check the workspace for partial edits."
+        case .idleTimeout: return "No worker output within the idle limit. Check the workspace for partial edits."
         }
     }
 }
@@ -45,7 +46,10 @@ func resolved(_ path: String) -> String {
 struct Configuration {
     var host: Worker
     var root: String
+    /// Total ceiling for one delegation round. 0 means no ceiling.
     var timeout = 1200
+    /// Seconds without any worker output before the round counts as stuck.
+    var idleTimeout = 1800
     var days = 30
     var binaries: [Worker: String] = [:]
     var codexWrite = false
@@ -55,7 +59,7 @@ struct Configuration {
     var peers: [Worker] { Worker.allCases.filter { $0 != host } }
 
     static func parse(_ args: [String]) throws -> Configuration {
-        let usage = Failure.invalid("Usage: agent-team-connector config|serve --host codex|claude|opencode --workspace PATH [--bin NAME=/PATH] [--timeout 1200] [--session-days 30] [--codex-write] [--claude-accept-edits]")
+        let usage = Failure.invalid("Usage: agent-team-connector config|serve --host codex|claude|opencode --workspace PATH [--bin NAME=/PATH] [--timeout 1200] [--idle-timeout 1800] [--session-days 30] [--codex-write] [--claude-accept-edits]")
         guard let mode = args.first, ["serve", "config"].contains(mode) else { throw usage }
         var rest = args.dropFirst()
         var options: [String: String] = [:], paths: [Worker: String] = [:]
@@ -70,7 +74,7 @@ struct Configuration {
                 guard pair.count == 2, let worker = Worker(rawValue: String(pair[0])), pair[1].hasPrefix("/") else { throw usage }
                 paths[worker] = String(pair[1])
             } else {
-                guard ["--host", "--workspace", "--timeout", "--session-days"].contains(flag) else { throw usage }
+                guard ["--host", "--workspace", "--timeout", "--idle-timeout", "--session-days"].contains(flag) else { throw usage }
                 options[flag] = value
             }
         }
@@ -78,9 +82,10 @@ struct Configuration {
         guard let host = Worker(rawValue: options["--host"] ?? ""),
               let path = options["--workspace"], !path.isEmpty, (mode == "config" || path.hasPrefix("/")),
               FileManager.default.fileExists(atPath: path, isDirectory: &directory), directory.boolValue,
-              let timeout = Int(options["--timeout"] ?? "1200"), (1...86400).contains(timeout),
+              let timeout = Int(options["--timeout"] ?? "1200"), (0...86400).contains(timeout),
+              let idle = Int(options["--idle-timeout"] ?? "1800"), (1...86400).contains(idle),
               let days = Int(options["--session-days"] ?? "30"), (0...3650).contains(days) else { throw usage }
-        return Configuration(host: host, root: resolved(path), timeout: timeout, days: days, binaries: paths,
+        return Configuration(host: host, root: resolved(path), timeout: timeout, idleTimeout: idle, days: days, binaries: paths,
                              codexWrite: options["--codex-write"] != nil, claudeEdits: options["--claude-accept-edits"] != nil)
     }
 
@@ -99,7 +104,8 @@ struct Configuration {
     }
 
     func render(command: String) throws -> String {
-        var args = ["serve", "--host", host.rawValue, "--workspace", root, "--timeout", String(timeout)]
+        var args = ["serve", "--host", host.rawValue, "--workspace", root, "--timeout", String(timeout),
+                    "--idle-timeout", String(idleTimeout)]
         if days != 30 { args += ["--session-days", String(days)] }
         for peer in peers {
             if let path = executable(peer) { args += ["--bin", "\(peer.rawValue)=\(path)"] }

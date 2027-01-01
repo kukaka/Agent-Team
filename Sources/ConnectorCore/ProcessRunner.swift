@@ -33,36 +33,71 @@ struct Lines {
     }
 }
 
-struct Invocation {
+/// One worker process. Any output byte is a heartbeat: it proves the worker is still producing.
+final class Invocation {
     let command: String
     let arguments: [String]
     let root: String
     let input: String
-    let deadline: TimeInterval
+    /// Absolute ceiling for the whole round. nil means no total limit.
+    let hardDeadline: TimeInterval?
+    /// Seconds without any worker output before the round counts as stuck.
+    let idleLimit: TimeInterval
     let stopped: () -> Bool
     /// Seconds between SIGTERM and SIGKILL, so a worker can run its shutdown hooks.
     let grace: TimeInterval
+    /// Extra environment for the worker only. Never written to disk, logs or tool results.
+    let overrides: [String: String]
+
+    private let lock = NSLock()
+    private var lastSignal: TimeInterval
+    private var signalSource = "start"
 
     init(command: String, arguments: [String], root: String, input: String,
-         deadline: TimeInterval, stopped: @escaping () -> Bool, grace: TimeInterval = 0.5) {
+         hardDeadline: TimeInterval?, idleLimit: TimeInterval, stopped: @escaping () -> Bool,
+         grace: TimeInterval = 0.5, overrides: [String: String] = [:]) {
         self.command = command
         self.arguments = arguments
         self.root = root
         self.input = input
-        self.deadline = deadline
+        self.hardDeadline = hardDeadline
+        self.idleLimit = idleLimit
         self.stopped = stopped
         self.grace = grace
+        self.overrides = overrides
+        lastSignal = monotonicTime
+    }
+
+    func beat(_ source: String) {
+        lock.lock()
+        lastSignal = monotonicTime
+        signalSource = source
+        lock.unlock()
+    }
+
+    func idleSeconds() -> TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return monotonicTime - lastSignal
+    }
+
+    var lastSource: String {
+        lock.lock()
+        defer { lock.unlock() }
+        return signalSource
     }
 
     func check() throws {
         if stopped() { throw Failure.cancelled }
-        if monotonicTime >= deadline { throw Failure.timeout }
+        if let hardDeadline, monotonicTime >= hardDeadline { throw Failure.timeout }
+        if idleSeconds() >= idleLimit { throw Failure.idleTimeout }
     }
 
     var environment: [String: String] {
         var env = ProcessInfo.processInfo.environment
         env["AGENT_TEAM_CHILD"] = "1"
         env["PWD"] = root
+        for (key, value) in overrides { env[key] = value }
         return env
     }
 }
@@ -74,8 +109,8 @@ protocol Running {
 struct ProcessRunner: Running {
     private let ioError = Failure.invalid("CLI I/O failure. Check executable, permissions and event size.")
 
-    private func spawn(_ request: Invocation, input: Int32, output: Int32,
-                       closeInput: Int32, closeOutput: Int32) throws -> pid_t {
+    private func spawn(_ request: Invocation, input: Int32, output: Int32, errorOutput: Int32,
+                       closeInput: Int32, closeOutput: Int32, closeError: Int32) throws -> pid_t {
         #if os(Linux)
         var actions = posix_spawn_file_actions_t()
         var attributes = posix_spawnattr_t()
@@ -103,9 +138,9 @@ struct ProcessRunner: Running {
               posix_spawn_file_actions_addchdir_np(&actions, request.root) == 0,
               posix_spawn_file_actions_adddup2(&actions, input, STDIN_FILENO) == 0,
               posix_spawn_file_actions_adddup2(&actions, output, STDOUT_FILENO) == 0,
-              posix_spawn_file_actions_addopen(&actions, STDERR_FILENO, "/dev/null", O_WRONLY, 0) == 0
+              posix_spawn_file_actions_adddup2(&actions, errorOutput, STDERR_FILENO) == 0
         else { throw ioError }
-        for fd in [input, output, closeInput, closeOutput] where fd > STDERR_FILENO {
+        for fd in [input, output, errorOutput, closeInput, closeOutput, closeError] where fd > STDERR_FILENO {
             guard posix_spawn_file_actions_addclose(&actions, fd) == 0 else { throw ioError }
         }
         var argv = ([request.command] + request.arguments).map { strdup($0) }
@@ -122,18 +157,23 @@ struct ProcessRunner: Running {
 
     func run(_ request: Invocation, receive: (JSON) throws -> Void) throws {
         try request.check()
-        let input = Pipe(), output = Pipe()
+        let input = Pipe(), output = Pipe(), errorPipe = Pipe()
         let writer = input.fileHandleForWriting, reader = output.fileHandleForReading
+        let errorReader = errorPipe.fileHandleForReading
         let pid = try spawn(request, input: input.fileHandleForReading.fileDescriptor,
                             output: output.fileHandleForWriting.fileDescriptor,
-                            closeInput: writer.fileDescriptor, closeOutput: reader.fileDescriptor)
+                            errorOutput: errorPipe.fileHandleForWriting.fileDescriptor,
+                            closeInput: writer.fileDescriptor, closeOutput: reader.fileDescriptor,
+                            closeError: errorReader.fileDescriptor)
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
+        try? errorPipe.fileHandleForWriting.close()
         var status: Int32 = 0
         var reaped = false
         defer {
             try? writer.close()
             try? reader.close()
+            try? errorReader.close()
             if !reaped {
                 // Keep the child unreaped until the group is stopped to avoid PID reuse.
                 let wait = min(request.grace, 30) * 1_000_000
@@ -141,9 +181,13 @@ struct ProcessRunner: Running {
                 while waitpid(pid, &status, 0) == -1 && errno == EINTR {}
             }
         }
-        try exchange(request, writer: writer, reader: reader, receive: receive)
+        for fd in [reader.fileDescriptor, errorReader.fileDescriptor] {
+            guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw ioError }
+        }
+        try exchange(request, writer: writer, reader: reader, errorReader: errorReader, receive: receive)
         while !reaped {
             try request.check()
+            drain(errorReader.fileDescriptor, request)
             let result = waitpid(pid, &status, WNOHANG)
             if result == pid { reaped = true }
             else if result == -1 && errno != EINTR { throw ioError }
@@ -156,6 +200,18 @@ struct ProcessRunner: Running {
         }
     }
 
+    // Worker stderr is drained so the child never blocks, and counted as a heartbeat, never forwarded.
+    // Returns false once the stream is finished, so the caller stops polling a closed pipe.
+    @discardableResult
+    private func drain(_ fd: Int32, _ request: Invocation) -> Bool {
+        var buffer = [UInt8](repeating: 0, count: 16384)
+        while true {
+            let n = read(fd, &buffer, buffer.count)
+            if n > 0 { request.beat("stderr"); continue }
+            return n < 0 && (errno == EAGAIN || errno == EINTR)
+        }
+    }
+
     static func terminate(_ pid: pid_t, send: (pid_t, Int32) -> Int32 = kill,
                           pause: () -> Void = { usleep(500_000) }) {
         guard pid > 0, send(-pid, SIGTERM) == 0 else { return }
@@ -165,14 +221,13 @@ struct ProcessRunner: Running {
 
     // Multiplex the two pipes so a large prompt and a burst of events cannot
     // block each other. Never echo stderr, intermediate reasoning or raw events.
-    func exchange(_ request: Invocation, writer: FileHandle, reader: FileHandle,
+    func exchange(_ request: Invocation, writer: FileHandle, reader: FileHandle, errorReader: FileHandle,
                   receive: (JSON) throws -> Void) throws {
         let data = Data(request.input.utf8)
         var offset = 0, input = writer.fileDescriptor
         let output = reader.fileDescriptor
-        for fd in [input, output] {
-            guard fcntl(fd, F_SETFL, O_NONBLOCK) == 0 else { throw ioError }
-        }
+        var errorOutput = errorReader.fileDescriptor
+        guard fcntl(input, F_SETFL, O_NONBLOCK) == 0 else { throw ioError }
         var buffer = [UInt8](repeating: 0, count: 16384)
         var lines = Lines(limit: 8 * 1024 * 1024)
         func parse(_ bytes: Data) throws {
@@ -189,11 +244,13 @@ struct ProcessRunner: Running {
                 input = -1
             }
             var fds = [pollfd(fd: output, events: Int16(POLLIN), revents: 0),
-                       pollfd(fd: input, events: Int16(POLLOUT), revents: 0)]
-            if poll(&fds, 2, 50) < 0 {
+                       pollfd(fd: input, events: Int16(POLLOUT), revents: 0),
+                       pollfd(fd: errorOutput, events: Int16(POLLIN), revents: 0)]
+            if poll(&fds, 3, 50) < 0 {
                 if errno == EINTR { continue }
                 throw ioError
             }
+            if fds[2].revents != 0, errorOutput >= 0, !drain(errorOutput, request) { errorOutput = -1 }
             if fds[1].revents != 0 && input >= 0 {
                 let n = data.withUnsafeBytes { ptr in
                     write(input, ptr.baseAddress!.advanced(by: offset), data.count - offset)
@@ -208,7 +265,10 @@ struct ProcessRunner: Running {
                     try lines.finish(parse)
                     return
                 }
-                if n > 0 { try lines.append(Data(buffer.prefix(n)), receive: parse) }
+                if n > 0 {
+                    request.beat("stdout")
+                    try lines.append(Data(buffer.prefix(n)), receive: parse)
+                }
                 else if errno != EAGAIN && errno != EINTR { throw ioError }
             }
         }

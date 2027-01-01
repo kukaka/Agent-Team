@@ -78,7 +78,22 @@ struct ConnectorTests {
         if CommandLine.arguments.dropFirst().first == "--pipe-fixture" {
             guard ProcessInfo.processInfo.environment["AGENT_TEAM_CHILD"] == "1",
                   getpgrp() == getpid() else { exit(19) }
-            if CommandLine.arguments.last == "wait" { sleep(10); exit(18) }
+            let mode = CommandLine.arguments.last
+            if mode == "wait" { sleep(10); exit(18) }
+            if mode == "beat" {
+                for _ in 0..<10 {
+                    FileHandle.standardOutput.write(Data("{\"type\":\"beat\"}\n".utf8))
+                    usleep(200_000)
+                }
+                exit(0)
+            }
+            if mode == "stderr-beat" {
+                for _ in 0..<10 {
+                    FileHandle.standardError.write(Data("noise\n".utf8))
+                    usleep(200_000)
+                }
+                exit(0)
+            }
             let bytes = FileHandle.standardInput.readDataToEndOfFile()
             let response: JSON = ["prompt": String(decoding: bytes, as: UTF8.self),
                                   "root": FileManager.default.currentDirectoryPath,
@@ -111,7 +126,10 @@ struct ConnectorTests {
             let args = ["serve", "--workspace", base.root, "--host", host.rawValue, "--session-days", "0",
                         "--timeout", "15", "--bin", "claude=/a b/c=q", "--codex-write", "--claude-accept-edits"]
             let c = try Configuration.parse(args)
-            try check(c.host == host && c.timeout == 15 && c.days == 0 && c.binaries[.claude] == "/a b/c=q", "options")
+            try check(c.host == host && c.timeout == 15 && c.idleTimeout == 1800 && c.days == 0 &&
+                      c.binaries[.claude] == "/a b/c=q", "options")
+            let unlimited = try Configuration.parse(args + ["--timeout", "0", "--idle-timeout", "600"])
+            try check(unlimited.timeout == 0 && unlimited.idleTimeout == 600, "unlimited total with idle limit")
             let rendered = try c.render(command: "/a b/agent-team-connector")
             try check(rendered.contains("/a b/agent-team-connector") && rendered.contains("--workspace") &&
                       rendered.contains("--session-days") && !rendered.contains("--lead-mode"), "native config")
@@ -120,8 +138,9 @@ struct ConnectorTests {
                 let cfg = try JSONSerialization.jsonObject(with: Data(rendered.utf8)) as! JSON
                 try check(cfg[host == .opencode ? "mcp" : "mcpServers"] != nil, "JSON config")
             }
-            for extra in [["--timeout", "0"], ["--timeout", "86401"], ["--session-days", "-1"],
-                          ["--session-days", "3651"], ["--bin", "x=a"], ["--bin", "codex=rel"], ["--auto"]] {
+            for extra in [["--timeout", "86401"], ["--idle-timeout", "0"], ["--idle-timeout", "86401"],
+                          ["--session-days", "-1"], ["--session-days", "3651"], ["--bin", "x=a"],
+                          ["--bin", "codex=rel"], ["--auto"]] {
                 try rejects("invalid option") { _ = try Configuration.parse(args + extra) }
             }
         }
@@ -202,7 +221,8 @@ struct ConnectorTests {
                         if worker == .opencode {
                             let lookup = fixture.calls[fixture.calls.count - 2]
                             try check(lookup.input.isEmpty && lookup.arguments == ["api","--standalone","session.get","--param","sessionID="+openID]
-                                      && lookup.deadline == sent.deadline, "preflight with shared deadline")
+                                      && lookup.hardDeadline == sent.hardDeadline
+                                      && lookup.idleLimit == sent.idleLimit, "preflight with shared deadline")
                         }
                     }
                     try check(sent.arguments == args && sent.input == prompt && sent.root == base.root &&

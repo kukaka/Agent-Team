@@ -28,6 +28,7 @@ final class Job {
     private let started = monotonicTime
     private var events = 0
     private var lastText = ""
+    private var invocation: Invocation?
 
     init(target: Worker, label: String, parent: String?) {
         id = newID()
@@ -60,6 +61,31 @@ final class Job {
         condition.lock()
         defer { condition.unlock() }
         return ["elapsed_seconds": Int(monotonicTime - started), "events": events, "last_text": lastText]
+    }
+
+    func attach(_ current: Invocation) {
+        condition.lock()
+        invocation = current
+        condition.unlock()
+    }
+
+    /// Forwards an out-of-band liveness signal, such as an event stream heartbeat.
+    func beat(_ source: String) {
+        condition.lock()
+        let current = invocation
+        condition.unlock()
+        current?.beat(source)
+    }
+
+    private func heartbeatView() -> JSON? {
+        condition.lock()
+        let current = invocation
+        condition.unlock()
+        guard let current else { return nil }
+        var info: JSON = ["idle_seconds": Int(current.idleSeconds()), "idle_limit": Int(current.idleLimit),
+                          "last_signal": current.lastSource]
+        if let hard = current.hardDeadline { info["hard_limit_seconds"] = Int(max(0, hard - monotonicTime)) }
+        return info
     }
 
     func stop() {
@@ -97,7 +123,10 @@ final class Job {
         if !label.isEmpty { info["label"] = label }
         if let parent = parent { info["parent_id"] = parent }
         if !current.message.isEmpty { info["message"] = current.message }
-        if current.state == "running" { info["progress"] = progressView() }
+        if current.state == "running" {
+            info["progress"] = progressView()
+            if let heartbeat = heartbeatView() { info["heartbeat"] = heartbeat }
+        }
         if current.state != "running" {
             info["resumable"] = current.resumable
             info["persisted"] = current.resumable && current.expiry != nil
@@ -204,11 +233,14 @@ final class TaskManager {
 
     static func execute(_ job: Job, _ binary: String, _ session: String?, _ prompt: String,
                         _ config: Configuration, _ runner: Running, _ store: SessionStore?) -> Outcome {
-        let deadline = monotonicTime + Double(config.timeout)
+        let started = monotonicTime
+        let hardDeadline = config.timeout == 0 ? nil : started + Double(config.timeout)
+        let idleLimit = Double(config.idleTimeout)
         func invoke(_ args: [String], _ input: String, _ receive: (JSON) throws -> Void) throws {
             let request = Invocation(command: binary, arguments: args, root: config.root, input: input,
-                                     deadline: deadline, stopped: job.stopped,
+                                     hardDeadline: hardDeadline, idleLimit: idleLimit, stopped: job.stopped,
                                      grace: job.target == .claude ? 5 : 0.5)
+            job.attach(request)
             try request.check()
             try runner.run(request, receive: receive)
             try request.check()
@@ -244,7 +276,7 @@ final class TaskManager {
             case .invalid: state = "failed"
             case .blocked: state = "blocked"
             case .cancelled: state = "cancelled"
-            case .timeout: state = "timed_out"
+            case .timeout, .idleTimeout: state = "timed_out"
             }
             var result = Outcome(state: state, message: failure.message, session: turn.session)
             persist(&result)

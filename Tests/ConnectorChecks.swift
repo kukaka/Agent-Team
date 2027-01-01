@@ -150,6 +150,10 @@ extension ConnectorTests {
         try check((progress["events"] as? Int) == 3, "progress counts events")
         try check((progress["last_text"] as? String) == "tool shell completed", "progress keeps the latest line")
         try check(progress["elapsed_seconds"] as? Int != nil, "progress reports elapsed time")
+        let heartbeat = try manager.find(id).view()["heartbeat"] as? JSON
+        try check((heartbeat?["idle_limit"] as? Int) == Int(config.idleTimeout) &&
+                  (heartbeat?["idle_seconds"] as? Int) != nil && heartbeat?["last_signal"] != nil,
+                  "heartbeat view while running")
         try manager.find(id).stop()
         _ = try manager.find(id).snapshot(wait: 3)
         let long = String(repeating: "长", count: progressLimit + 50)
@@ -219,16 +223,35 @@ extension ConnectorTests {
         let selfPath = resolved(CommandLine.arguments[0])
         let prompt = String(repeating: "测", count: 30_000)
         let request = Invocation(command: selfPath, arguments: ["--pipe-fixture","two words","$()"], root: root,
-                                 input: prompt, deadline: monotonicTime + 5, stopped: { false })
+                                 input: prompt, hardDeadline: monotonicTime + 5, idleLimit: 30, stopped: { false })
         var event: JSON = [:]
         try runner.run(request) { event = $0 }
         try check(event["prompt"] as? String == prompt && event["root"] as? String == root &&
                   event["args"] as? [String] == ["two words","$()"], "child group, stream, argv, cwd and environment")
         let wait = Invocation(command: selfPath, arguments: ["--pipe-fixture","wait"], root: root,
-                              input: "", deadline: monotonicTime + 0.2, stopped: { false })
+                              input: "", hardDeadline: monotonicTime + 0.2, idleLimit: 30, stopped: { false })
         do {
             try runner.run(wait) { _ in }
             throw TestFailure(check: "timeout did not fire")
-        } catch Failure.timeout { try check(monotonicTime - wait.deadline < 2, "timeout interrupts pipe") }
+        } catch Failure.timeout { try check(monotonicTime - (wait.hardDeadline ?? 0) < 2, "timeout interrupts pipe") }
+
+        let silent = Invocation(command: selfPath, arguments: ["--pipe-fixture","wait"], root: root,
+                                input: "", hardDeadline: monotonicTime + 30, idleLimit: 0.3, stopped: { false })
+        do {
+            try runner.run(silent) { _ in }
+            throw TestFailure(check: "idle timeout did not fire")
+        } catch Failure.idleTimeout { try check(true, "idle timeout interrupts a silent worker") }
+
+        let beating = Invocation(command: selfPath, arguments: ["--pipe-fixture","beat"], root: root,
+                                 input: "", hardDeadline: monotonicTime + 30, idleLimit: 0.4, stopped: { false })
+        var beats = 0
+        try runner.run(beating) { _ in beats += 1 }
+        try check(beats >= 5, "output keeps an otherwise idle run alive")
+
+        let noisy = Invocation(command: selfPath, arguments: ["--pipe-fixture","stderr-beat"], root: root,
+                               input: "", hardDeadline: monotonicTime + 30, idleLimit: 0.4, stopped: { false })
+        var forwarded = 0
+        try runner.run(noisy) { _ in forwarded += 1 }
+        try check(forwarded == 0, "stderr is a heartbeat, never an event")
     }
 }

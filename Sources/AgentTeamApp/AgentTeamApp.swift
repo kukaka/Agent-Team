@@ -37,6 +37,8 @@ struct LauncherView: View {
     @AppStorage("project") private var project = ""
     @AppStorage("host") private var host = Agent.codex
     @AppStorage("useDesktop") private var desktop = false
+    @AppStorage("timeout") private var timeout = 1200
+    @AppStorage("idleTimeout") private var idleTimeout = 1800
     @State private var tools = Tools.detect()
     @State private var desktopApp: URL?
     @State private var codexWrite = false
@@ -120,6 +122,17 @@ struct LauncherView: View {
                         Toggle("允许 Claude Code 自动接受文件编辑", isOn: $claudeEdits)
                     }
                     Text("未勾选时沿用原生权限。OpenCode 使用自身项目设置。")
+                        .font(.caption).foregroundColor(.secondary)
+                    Divider()
+                    HStack {
+                        Text("单轮总时限（秒，0 为不限）").frame(width: 190, alignment: .leading)
+                        TextField("1200", value: $timeout, format: .number).frame(width: 90)
+                    }
+                    HStack {
+                        Text("无输出空闲上限（秒）").frame(width: 190, alignment: .leading)
+                        TextField("1800", value: $idleTimeout, format: .number).frame(width: 90)
+                    }
+                    Text("空闲上限按心跳判断：worker 只要还在输出就继续，连续无输出超过该秒数才终止。")
                         .font(.caption).foregroundColor(.secondary)
                 }.padding(.top, 9)
             }.padding(12).background(panel)
@@ -240,7 +253,9 @@ struct LauncherView: View {
                 throw LauncherError("项目文件夹已不存在，请重新选择。")
             }
             let install = try ProjectChange(connectorFrom: Bundle.main.bundleURL, to: tools.connector)
-            let args = tools.arguments(for: host, root: root, codexWrite: codexWrite, claudeEdits: claudeEdits)
+            let args = tools.arguments(for: host, root: root, codexWrite: codexWrite, claudeEdits: claudeEdits,
+                                       timeout: min(max(timeout, 0), 86400),
+                                       idleTimeout: min(max(idleTimeout, 1), 86400))
             let change = try ProjectChange(root: root, host: host, command: tools.connector.path, arguments: args)
             if change.changed || install.changed {
                 let alert = NSAlert()

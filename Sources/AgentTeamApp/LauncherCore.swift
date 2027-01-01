@@ -99,9 +99,10 @@ struct Tools {
         return Tools(paths: paths, connector: connectorURL(in: support))
     }
 
-    func arguments(for host: Agent, root: URL, codexWrite: Bool, claudeEdits: Bool) -> [String] {
+    func arguments(for host: Agent, root: URL, codexWrite: Bool, claudeEdits: Bool,
+                   timeout: Int = 1200, idleTimeout: Int = 1800) -> [String] {
         var args = ["serve", "--host", host.rawValue, "--workspace", root.path,
-                    "--timeout", "1200"]
+                    "--timeout", String(timeout), "--idle-timeout", String(idleTimeout)]
         for agent in Agent.allCases where agent != host {
             if let path = paths[agent] { args += ["--bin", "\(agent.rawValue)=\(path)"] }
         }
