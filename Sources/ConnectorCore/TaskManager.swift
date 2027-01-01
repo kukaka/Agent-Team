@@ -116,7 +116,20 @@ final class TaskManager {
             let recent = try store?.records() ?? []
             data["recent"] = recent.dropFirst(offset).prefix(10).map(\.summary)
             if recent.count - offset > 10 { data["next_offset"] = offset + 10 }
+            var resumable: JSON = [:]
+            for record in recent where resumable[record.target.rawValue] == nil {
+                resumable[record.target.rawValue] = record.summary
+            }
+            data["last_resumable"] = resumable
         } catch { data["storage_warning"] = SessionStore.warning }
+        if !config.nested {
+            data["lead_rules"] = [
+                "Run workers only through delegate, resume, status and cancel. Never start a worker CLI from the shell.",
+                "While a task runs, call status with the largest allowed wait_seconds and do nothing else. Never read worker files, logs or processes to check progress.",
+                "Reuse the worker session: for follow-up work in the same conversation call resume with the most recent finished task ID.",
+                "Label every delegation and ask for long reports as a file path plus a short summary."
+            ]
+        }
         return data
     }
 

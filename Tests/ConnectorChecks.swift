@@ -67,6 +67,7 @@ extension ConnectorTests {
         let initData = result(try rpc(server, "initialize", ["protocolVersion":"2025-06-18"]))
         try check(initData["protocolVersion"] as? String == "2025-06-18" &&
                   (initData["instructions"] as? String)?.contains("resume") == true, "lead-only initialization")
+        try check((initData["instructions"] as? String)?.contains("Never start a worker CLI") == true, "no shell fallback rule")
         try check(try result(rpc(server, "initialize"))["protocolVersion"] as? String == "2025-11-25", "default version")
         let tools = result(try rpc(server,"tools/list"))["tools"] as! [JSON]
         try check(tools.compactMap { $0["name"] as? String } == ["peers","delegate","resume","status","cancel"], "five tools")
@@ -74,11 +75,18 @@ extension ConnectorTests {
         let props = schema["properties"] as! JSON
         try check((props["target"] as? JSON)?["enum"] as? [String] == ["claude","opencode"], "target choices")
         try check(try data(tool(server, "peers", [:]))["mode"] as? String == "lead", "lead default")
+        let peersData = try data(tool(server, "peers", [:]))
+        try check((peersData["lead_rules"] as? [String])?.count == 4, "lead rules travel with peers")
+        try check(peersData["last_resumable"] as? JSON != nil, "last resumable index")
+        let leadTools = try encoded(result(rpc(server, "tools/list")))
+        try check(leadTools.contains("Do not start the worker CLI from the shell"), "shell rule in delegate description")
+        try check(leadTools.contains("not only for corrections"), "resume covers follow-up work")
         var child = config
         child.nested = true
         let nested = MCPServer(manager: TaskManager(child, runner: busy))
         try check(try result(rpc(nested, "initialize"))["instructions"] == nil, "worker has no lead instructions")
         try check(try !encoded(result(rpc(nested,"tools/list"))).contains("delegate implementation"), "worker hints")
+        try check(try data(tool(nested, "peers", [:]))["lead_rules"] == nil, "worker has no lead rules")
         try check(try result(tool(nested, "delegate", ["target":"claude","task":"x"]))["isError"] as? Bool == true, "block nested")
         try check(server.receive(Data("bad".utf8))?["error"] != nil, "parse error")
         try check(try rpc(server, "ping", id: true)?["error"] != nil, "bool ID")
@@ -90,6 +98,7 @@ extension ConnectorTests {
         let started = try data(tool(server,"delegate",["target":"claude","task":"x"]))
         let id = started["id"] as! String
         try check(started["state"] as? String == "running", "asynchronous start")
+        try check((started["next"] as? String)?.contains("wait_seconds=\(maxWait)") == true, "wait rule travels with the task")
         let other = TaskManager(config, runner: busy)
         try rejects("cross-instance lock") { _ = try other.delegate(.opencode, prompt:"x", label:"") }
         try rejects("running resume") { _ = try manager.resume(id, prompt: "x") }
