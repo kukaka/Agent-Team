@@ -21,4 +21,16 @@ if [ "$(uname -s)" = Darwin ]; then
     check_swift Sources/AgentTeamApp/LauncherCore.swift Tests/LauncherTests.swift
     check_swift macOS/Icon.swift
 fi
+# The launcher bundle version and the connector version must not drift apart.
+connector=$(sed -n 's/^let connectorVersion = "\(.*\)"$/\1/p' Sources/ConnectorCore/Configuration.swift)
+bundle=$(sed -n 's|.*<key>CFBundleShortVersionString</key><string>\(.*\)</string>.*|\1|p' macOS/Info.plist)
+documented=$(sed -n 's/.*Agent-Team-\([0-9][0-9.]*\)-macOS-.*/\1/p' README.md | head -1)
+if [ -z "$connector" ] || [ -z "$bundle" ] || [ -z "$documented" ]; then
+    echo "Could not read one of the version sources" >&2
+    exit 1
+fi
+if [ "$connector" != "$bundle" ] || [ "$connector" != "$documented" ]; then
+    echo "Version mismatch: connector=$connector bundle=$bundle README=$documented" >&2
+    exit 1
+fi
 echo "Static checks passed"

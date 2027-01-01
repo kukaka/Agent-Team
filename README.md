@@ -45,8 +45,8 @@ SwiftUI 启动器将 Codex 分成两个入口。**Codex GUI** 用 ChatGPT 桌面
 
 | Mac 芯片 | 分发包 |
 | --- | --- |
-| Apple Silicon | `Agent-Team-0.6.2-macOS-Apple-Silicon-arm64.zip` |
-| Intel | `Agent-Team-0.6.2-macOS-Intel-x86_64.zip` |
+| Apple Silicon | `Agent-Team-0.7.0-macOS-Apple-Silicon-arm64.zip` |
+| Intel | `Agent-Team-0.7.0-macOS-Intel-x86_64.zip` |
 
 - **首次接入**时，确认后启动器将内置服务写入 `~/Library/Application Support/Agent Team/agent-team-connector`。同一用户的项目共用这一份。之后移动或重命名 App 无需重新接入，也无需保留源码仓库。
 - **从 v0.5 及更早版本迁移**时，在新版 App 中为每个项目选择原负责人，重新勾选所需权限，点 **仅接入**，再重新加载 MCP。启动器会更新可识别的旧脚本配置，手动配置请按下文重新生成。新版使用独立会话库，旧任务 ID 无法在新版续接，旧库和各 CLI 历史保持原样。

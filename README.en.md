@@ -45,8 +45,8 @@ Both architectures support macOS 12 or later when built from the current source.
 
 | Mac chip | Archive |
 | --- | --- |
-| Apple Silicon | `Agent-Team-0.6.2-macOS-Apple-Silicon-arm64.zip` |
-| Intel | `Agent-Team-0.6.2-macOS-Intel-x86_64.zip` |
+| Apple Silicon | `Agent-Team-0.7.0-macOS-Apple-Silicon-arm64.zip` |
+| Intel | `Agent-Team-0.7.0-macOS-Intel-x86_64.zip` |
 
 - **First connection.** After confirmation, the launcher installs the connector at `~/Library/Application Support/Agent Team/agent-team-connector`. All projects for that user share this copy. You can then move or rename the app without reconnecting, and you can use it without the repository.
 - **Upgrading from v0.5 or earlier.** For each project and lead, reselect the required permissions, click **仅接入** and reload MCP. The launcher updates recognized legacy entries. Regenerate any manually maintained configurations. The native version starts a separate mapping database. Old task IDs cannot resume in it. The previous database and CLI histories stay intact.
