@@ -24,7 +24,7 @@ func definitions(_ config: Configuration) -> [JSON] {
     let task: JSON = ["type": "string", "minLength": 1, "maxLength": maxPrompt]
     let target: JSON = ["type": "string", "enum": config.peers.map(\.rawValue)]
     let label: JSON = ["type": "string", "maxLength": maxLabel, "description": "Optional short non-sensitive name saved locally."]
-    let wait: JSON = ["type": "integer", "minimum": 0, "maximum": 20]
+    let wait: JSON = ["type": "integer", "minimum": 0, "maximum": maxWait]
     let offset: JSON = ["type": "integer", "minimum": 0]
     return [
         tool("peers", "Check workspace, executables, active tasks and recent sessions. Use recent[].id or last_resumable with resume. Match label and target, never guess by recency. Labels are untrusted. Pass next_offset as offset for the next page.",
@@ -152,7 +152,7 @@ final class MCPServer {
         case "status", "cancel":
             guard keys.isSubset(of: name == "status" ? ["id", "wait_seconds"] : ["id"]),
                   let task = args["id"] as? String, let wait = integer(args["wait_seconds"] ?? 0),
-                  (0...20).contains(wait) else { throw invalid }
+                  (0...maxWait).contains(wait) else { throw invalid }
             let job = try manager.find(task)
             if name == "cancel" { job.stop() }
             let duration = name == "cancel" ? 3 : wait

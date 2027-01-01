@@ -102,8 +102,8 @@ extension ConnectorTests {
         let other = TaskManager(config, runner: busy)
         try rejects("cross-instance lock") { _ = try other.delegate(.opencode, prompt:"x", label:"") }
         try rejects("running resume") { _ = try manager.resume(id, prompt: "x") }
-        try check(try result(tool(server, "status", ["id":id, "wait_seconds":21]))["isError"] as? Bool == true, "bounded wait")
-        let args: JSON = ["id":id,"wait_seconds":15]
+        try check(try result(tool(server, "status", ["id":id, "wait_seconds":maxWait + 1]))["isError"] as? Bool == true, "bounded wait")
+        let args: JSON = ["id":id,"wait_seconds":maxWait]
         try check(try tool(server, "status", args, id:"s") == nil, "pending long poll")
         try check(try rpc(server,"ping",id:"s")?["error"] != nil, "duplicate request ID")
         try check(try rpc(server,"ping",id:42)?["result"] != nil, "concurrent ping")
@@ -118,6 +118,62 @@ extension ConnectorTests {
         let next = try other.delegate(.opencode, prompt:"x", label:"")
         other.shutdown()
         try check(try other.find(next["id"] as! String).snapshot().state == "cancelled", "shutdown and lock release")
+    }
+
+    static func progressTests(_ config: Configuration) throws {
+        let chatter = Stream { request, receive in
+            let step: JSON = ["type": "step_start"]
+            let textPart: JSON = ["text": "working on it"]
+            let text: JSON = ["type": "text", "part": textPart]
+            let state: JSON = ["status": "completed"]
+            let toolPart: JSON = ["tool": "shell", "state": state]
+            let tool: JSON = ["type": "tool_use", "part": toolPart]
+            try receive(step)
+            try receive(text)
+            try receive(tool)
+            while !request.stopped() { try request.check(); usleep(1000) }
+            throw Failure.cancelled
+        }
+        let manager = TaskManager(config, runner: chatter)
+        defer { manager.shutdown() }
+        let started = try manager.delegate(.opencode, prompt: "x", label: "progress")
+        let id = started["id"] as! String
+        var progress: JSON = [:]
+        for _ in 0..<500 {
+            if let value = try manager.find(id).view()["progress"] as? JSON,
+               (value["events"] as? Int ?? 0) >= 3 {
+                progress = value
+                break
+            }
+            usleep(2000)
+        }
+        try check((progress["events"] as? Int) == 3, "progress counts events")
+        try check((progress["last_text"] as? String) == "tool shell completed", "progress keeps the latest line")
+        try check(progress["elapsed_seconds"] as? Int != nil, "progress reports elapsed time")
+        try manager.find(id).stop()
+        _ = try manager.find(id).snapshot(wait: 3)
+        let long = String(repeating: "长", count: progressLimit + 50)
+        let noisy = Stream { request, receive in
+            let textPart: JSON = ["text": long]
+            let text: JSON = ["type": "text", "part": textPart]
+            try receive(text)
+            while !request.stopped() { try request.check(); usleep(1000) }
+            throw Failure.cancelled
+        }
+        let second = TaskManager(config, runner: noisy)
+        defer { second.shutdown() }
+        let other = try second.delegate(.opencode, prompt: "x", label: "bounded")
+        let oid = other["id"] as! String
+        var tail = ""
+        for _ in 0..<500 {
+            if let value = try second.find(oid).view()["progress"] as? JSON,
+               let text = value["last_text"] as? String, !text.isEmpty {
+                tail = text
+                break
+            }
+            usleep(2000)
+        }
+        try check(tail.unicodeScalars.count == progressLimit, "progress text stays bounded")
     }
 
     static func runner(_ root: String) throws {

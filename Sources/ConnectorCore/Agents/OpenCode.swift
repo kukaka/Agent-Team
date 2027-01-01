@@ -40,4 +40,18 @@ struct OpenCode: AgentAdapter {
         default: break
         }
     }
+
+    func progress(_ event: JSON) -> String? {
+        let part = event["part"] as? JSON
+        switch event["type"] as? String {
+        case "step_start": return "step started"
+        case "tool_use", "tool":
+            let tool = part?["tool"] as? String ?? "tool"
+            let status = (part?["state"] as? JSON)?["status"] as? String ?? ""
+            return status.isEmpty ? "tool \(tool)" : "tool \(tool) \(status)"
+        case "text": return part?["text"] as? String
+        case "step_finish": return "step finished"
+        default: return nil
+        }
+    }
 }

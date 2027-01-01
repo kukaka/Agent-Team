@@ -24,6 +24,9 @@ final class Job {
     private let condition = NSCondition()
     private var result: Outcome
     private var cancelled = false
+    private let started = monotonicTime
+    private var events = 0
+    private var lastText = ""
 
     init(target: Worker, label: String, parent: String?) {
         id = newID()
@@ -41,6 +44,21 @@ final class Job {
         parent = saved.parent
         restored = true
         result = Outcome(state: "completed", session: saved.session, expiry: saved.expires)
+    }
+
+    // Progress stays bounded and memory-only: it never reaches the session store or the final answer.
+    func note(_ text: String?) {
+        condition.lock()
+        defer { condition.unlock() }
+        events += 1
+        guard let text, !text.isEmpty else { return }
+        lastText = String(text.unicodeScalars.suffix(progressLimit))
+    }
+
+    private func progressView() -> JSON {
+        condition.lock()
+        defer { condition.unlock() }
+        return ["elapsed_seconds": Int(monotonicTime - started), "events": events, "last_text": lastText]
     }
 
     func stop() {
@@ -78,6 +96,7 @@ final class Job {
         if !label.isEmpty { info["label"] = label }
         if let parent = parent { info["parent_id"] = parent }
         if !current.message.isEmpty { info["message"] = current.message }
+        if current.state == "running" { info["progress"] = progressView() }
         if current.state == "completed" {
             info["resumable"] = current.resumable
             info["persisted"] = current.resumable && current.expiry != nil
@@ -203,7 +222,10 @@ final class TaskManager {
                 guard checked else { throw Failure.invalid("OpenCode session lookup returned no data. No feedback sent.") }
             }
             var turn = Turn(expected: session)
-            try invoke(adapter.arguments(config, resume: session), prompt) { try adapter.feed($0, into: &turn) }
+            try invoke(adapter.arguments(config, resume: session), prompt) { event in
+                try adapter.feed(event, into: &turn)
+                job.note(adapter.progress(event))
+            }
             var result = Outcome(state: "completed", message: try turn.answer(), session: turn.session)
             if let native = turn.session, let store = store {
                 do {

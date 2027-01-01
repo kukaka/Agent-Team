@@ -42,6 +42,17 @@ final class Stub: Running {
     }
 }
 
+// Streams events and then stays running, so status can be inspected mid-task.
+final class Stream: Running {
+    var calls: [Invocation] = []
+    let body: (Invocation, (JSON) throws -> Void) throws -> Void
+    init(_ body: @escaping (Invocation, (JSON) throws -> Void) throws -> Void) { self.body = body }
+    func run(_ request: Invocation, receive: (JSON) throws -> Void) throws {
+        calls.append(request)
+        try body(request, receive)
+    }
+}
+
 func rpc(_ server: MCPServer, _ method: String, _ params: JSON = [:], id: Any = 1) throws -> JSON? {
     let request: JSON = ["jsonrpc": "2.0", "method": method, "params": params, "id": id]
     return server.receive(try JSONSerialization.data(withJSONObject: request))
@@ -88,6 +99,7 @@ struct ConnectorTests {
             try failures(config)
             try storage(config, dir)
             try protocolTests(config)
+            try progressTests(config)
             try runner(root)
             print("Passed \(checks) Connector unit checks")
         } catch { print("Failed: \(error)"); exit(1) }

@@ -23,6 +23,12 @@ protocol AgentAdapter {
     var worker: Worker { get }
     func arguments(_ config: Configuration, resume: String?) -> [String]
     func feed(_ event: JSON, into turn: inout Turn) throws
+    /// Short progress line for status. Returning nil still counts as an event.
+    func progress(_ event: JSON) -> String?
+}
+
+extension AgentAdapter {
+    func progress(_ event: JSON) -> String? { nil }
 }
 
 struct Turn {

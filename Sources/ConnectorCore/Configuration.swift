@@ -3,7 +3,7 @@ import CoreFoundation
 
 typealias JSON = [String: Any]
 let connectorVersion = "0.6.2"
-let maxPrompt = 32_000, maxResult = 24_000, maxLabel = 64
+let maxPrompt = 32_000, maxResult = 24_000, maxLabel = 64, progressLimit = 240
 
 enum Failure: Error {
     case invalid(String), blocked(String), cancelled, timeout

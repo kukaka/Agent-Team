@@ -19,4 +19,16 @@ struct Codex: AgentAdapter {
         default: break
         }
     }
+
+    func progress(_ event: JSON) -> String? {
+        switch event["type"] as? String {
+        case "thread.started": return "session started"
+        case "turn.started": return "turn started"
+        case "item.completed":
+            guard let item = event["item"] as? JSON, let type = item["type"] as? String else { return nil }
+            return item["text"] as? String ?? "item \(type)"
+        case "turn.completed": return "turn completed"
+        default: return nil
+        }
+    }
 }
